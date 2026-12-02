@@ -1,5 +1,5 @@
 import { fsrs, Rating, type Grade } from 'ts-fsrs';
-import { db, type Card } from './db';
+import { db, updateCard, type Card } from './db';
 
 // enable_fuzz rozrzuca terminy, żeby karty dodane razem nie wracały w jeden dzień
 const scheduler = fsrs({ request_retention: 0.9, enable_fuzz: true });
@@ -21,10 +21,8 @@ export function preview(card: Card, now = new Date()): Record<number, string> {
 
 export async function answer(card: Card, grade: Grade, now = new Date()) {
   const { card: srs } = scheduler.next(card.srs, now, grade);
-  await db.transaction('rw', db.cards, db.reviews, async () => {
-    await db.cards.update(card.id!, { srs, due: srs.due.getTime() });
-    await db.reviews.add({ cardId: card.id!, rating: grade, at: now });
-  });
+  await updateCard(card.id!, { srs, due: srs.due.getTime() });
+  await db.reviews.add({ cardId: card.id!, rating: grade, at: now });
   return srs;
 }
 

@@ -1,9 +1,12 @@
 import './style.css';
-import { db, newCard, dueCards, deleteDeck, type Card } from './db';
+import { db, dueCards, deleteDeck, listDecks, listCards, countCards, addDeck, addCards, deleteCard, addBuiltinDeck, hasDeckUid, setOnChange, type Card } from './db';
+import { settings, syncNow, exportFile, importFile } from './sync';
 import { answer, grades, preview } from './srs';
 import { parseCsv } from './csv';
 
-const app = document.getElementById('app')!;
+const root = document.getElementById('app')!;
+let view: HTMLElement = root;
+let renderGen = 0;
 
 // Mały helper do budowania DOM bez innerHTML (bez ryzyka XSS z treści kart)
 function h<K extends keyof HTMLElementTagNameMap>(
@@ -16,21 +19,27 @@ function h<K extends keyof HTMLElementTagNameMap>(
 }
 
 async function route() {
-  const [, view, id] = location.hash.split('/');
-  app.replaceChildren();
-  if (view === 'deck' && id) await deckView(Number(id));
-  else if (view === 'review' && id) await reviewView(Number(id));
+  const [, page, id] = location.hash.split('/');
+  // Widok budujemy poza ekranem i podmieniamy na końcu; starsze, wolniejsze renderowania są pomijane
+  const gen = ++renderGen;
+  view = document.createElement('div');
+  const target = view;
+  if (page === 'deck' && id) await deckView(Number(id));
+  else if (page === 'review' && id) await reviewView(Number(id));
+  else if (page === 'sync') await syncView();
   else await homeView();
+  if (gen === renderGen) root.replaceChildren(target);
 }
 window.addEventListener('hashchange', route);
 
 // ---------- Lista talii ----------
 async function homeView() {
-  const decks = await db.decks.orderBy('name').toArray();
+  const app = view; // widok przypięty do tego renderowania
+  const decks = await listDecks();
   const list = h('ul', { className: 'list' });
   for (const d of decks) {
     const [total, due] = await Promise.all([
-      db.cards.where('deckId').equals(d.id!).count(),
+      countCards(d.id!),
       dueCards(d.id!).then(c => c.length),
     ]);
     list.append(h('li', {},
@@ -42,17 +51,19 @@ async function homeView() {
   const form = h('form', { className: 'row' }, input, h('button', {}, 'Dodaj talię'));
   form.onsubmit = async e => {
     e.preventDefault();
-    await db.decks.add({ name: input.value.trim(), createdAt: new Date() });
+    await addDeck(input.value.trim());
     route();
   };
   app.append(h('h1', {}, 'Twoje talie'), decks.length ? list : h('p', { className: 'muted' }, 'Nie masz jeszcze żadnej talii.'), form);
+  await builtinSection(app);
 }
 
 // ---------- Talia: karty, dodawanie, import ----------
 async function deckView(deckId: number) {
+  const app = view; // widok przypięty do tego renderowania
   const deck = await db.decks.get(deckId);
-  if (!deck) { location.hash = '#/'; return; }
-  const cards = await db.cards.where('deckId').equals(deckId).reverse().sortBy('createdAt');
+  if (!deck || deck.deleted) { location.hash = '#/'; return; }
+  const cards = (await listCards(deckId)).sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
   const due = (await dueCards(deckId)).length;
 
   const front = h('textarea', { placeholder: 'Przód (pytanie)', required: true, rows: 2 });
@@ -60,7 +71,7 @@ async function deckView(deckId: number) {
   const form = h('form', { className: 'stack' }, front, back, h('button', {}, 'Dodaj kartę'));
   form.onsubmit = async e => {
     e.preventDefault();
-    await db.cards.add(newCard(deckId, front.value.trim(), back.value.trim()));
+    await addCards(deckId, [[front.value.trim(), back.value.trim()]]);
     await route();
     (document.querySelector('textarea') as HTMLTextAreaElement | null)?.focus();
   };
@@ -70,7 +81,7 @@ async function deckView(deckId: number) {
     const f = file.files?.[0];
     if (!f) return;
     const rows = parseCsv(await f.text());
-    await db.cards.bulkAdd(rows.map(([a, b]) => newCard(deckId, a, b)));
+    await addCards(deckId, rows);
     alert(`Zaimportowano ${rows.length} kart.`);
     route();
   };
@@ -78,7 +89,7 @@ async function deckView(deckId: number) {
   const list = h('ul', { className: 'list cards' });
   for (const c of cards) {
     const del = h('button', { className: 'ghost', title: 'Usuń' }, '✕');
-    del.onclick = async () => { if (confirm('Usunąć kartę?')) { await db.cards.delete(c.id!); route(); } };
+    del.onclick = async () => { if (confirm('Usunąć kartę?')) { await deleteCard(c.id!); route(); } };
     list.append(h('li', {}, h('div', { className: 'grow' }, h('b', {}, c.front), h('div', { className: 'muted' }, c.back)), del));
   }
 
@@ -97,6 +108,7 @@ async function deckView(deckId: number) {
 
 // ---------- Powtórka ----------
 async function reviewView(deckId: number) {
+  const app = view; // widok przypięty do tego renderowania
   const deck = await db.decks.get(deckId);
   let queue: Card[] = (await dueCards(deckId)).sort(() => Math.random() - 0.5);
   let done = 0;
@@ -137,6 +149,98 @@ async function reviewView(deckId: number) {
   show();
 }
 
+// ---------- Gotowe talie wbudowane w aplikację ----------
+async function builtinSection(app: HTMLElement) {
+  let items: { id: string; name: string; file: string }[] = [];
+  try { items = await (await fetch('./talie/index.json')).json(); } catch { return; }
+  const missing = [];
+  for (const it of items) if (!(await hasDeckUid(`builtin:${it.id}`))) missing.push(it);
+  if (!missing.length) return;
+  const list = h('ul', { className: 'list' });
+  for (const it of missing) {
+    const add = h('button', {}, 'Dodaj');
+    add.onclick = async () => {
+      add.disabled = true;
+      const rows = parseCsv(await (await fetch(`./talie/${it.file}`)).text());
+      const id = await addBuiltinDeck(it.id, it.name, rows);
+      location.hash = `#/deck/${id}`;
+    };
+    list.append(h('li', {}, h('span', { className: 'grow' }, it.name), add));
+  }
+  app.append(h('h2', {}, 'Gotowe talie'), list);
+}
+
+// ---------- Synchronizacja ----------
+async function syncView() {
+  const app = view; // widok przypięty do tego renderowania
+  const status = h('p', { className: 'muted' });
+  const showStatus = () => {
+    status.textContent = !settings.token ? 'Synchronizacja wyłączona.'
+      : settings.lastSync ? `Ostatnia synchronizacja: ${new Date(settings.lastSync).toLocaleString('pl-PL')}` : 'Jeszcze nie zsynchronizowano.';
+  };
+  showStatus();
+
+  const token = h('input', { type: 'password', placeholder: 'ghp_… (token GitHub z uprawnieniem gist)', value: settings.token, autocomplete: 'off' });
+  const save = h('button', {}, settings.token ? 'Zapisz i synchronizuj' : 'Włącz synchronizację');
+  const form = h('form', { className: 'stack' }, token, save);
+  form.onsubmit = async e => {
+    e.preventDefault();
+    settings.token = token.value.trim();
+    await runSync(status);
+  };
+  const now = h('button', { className: 'ghost' }, 'Synchronizuj teraz');
+  now.onclick = () => runSync(status);
+  const off = h('button', { className: 'ghost danger' }, 'Wyłącz na tym urządzeniu');
+  off.onclick = () => { settings.token = ''; token.value = ''; showStatus(); };
+
+  const exp = h('button', { className: 'ghost' }, 'Pobierz kopię (plik JSON)');
+  exp.onclick = async () => {
+    const a = h('a', { href: URL.createObjectURL(await exportFile()), download: `fiszki-${new Date().toISOString().slice(0, 10)}.json` });
+    a.click();
+  };
+  const imp = h('input', { type: 'file', accept: '.json,application/json' });
+  imp.onchange = async () => {
+    const f = imp.files?.[0]; if (!f) return;
+    try { await importFile(await f.text()); alert('Przywrócono dane z kopii.'); } catch (e) { alert((e as Error).message); }
+  };
+
+  app.append(
+    h('h1', {}, 'Synchronizacja'),
+    h('p', {}, 'Talie i postępy synchronizują się przez prywatny Gist na Twoim koncie GitHub. Na każdym urządzeniu wklej ten sam token.'),
+    h('ol', { className: 'muted' },
+      h('li', {}, 'Otwórz ', h('a', { href: 'https://github.com/settings/tokens/new?scopes=gist&description=Fiszki', target: '_blank', rel: 'noopener' }, 'tworzenie tokenu na GitHubie'), '.'),
+      h('li', {}, 'Zaznaczone powinno być tylko „gist”. Ustaw ważność (np. „No expiration” albo rok) i kliknij „Generate token”.'),
+      h('li', {}, 'Skopiuj token i wklej go poniżej, na komputerze i na telefonie.'),
+    ),
+    form, status, h('div', { className: 'row' }, now, off),
+    h('h2', {}, 'Kopia zapasowa'), h('p', { className: 'muted' }, 'Działa bez GitHuba: zapisz plik i wczytaj go na innym urządzeniu.'),
+    exp, h('p', {}, imp),
+  );
+}
+
+async function runSync(status?: HTMLElement) {
+  if (!settings.token) return;
+  const dot = document.querySelector('.sync');
+  dot?.classList.add('busy');
+  try {
+    const { changed } = await syncNow();
+    dot?.classList.remove('err');
+    if (status) status.textContent = `Zsynchronizowano: ${new Date().toLocaleString('pl-PL')}`;
+    if (changed && !location.hash.startsWith('#/review') && !location.hash.startsWith('#/sync')) route();
+  } catch (e) {
+    dot?.classList.add('err');
+    if (status) status.textContent = `Błąd: ${(e as Error).message}`;
+    console.warn(e);
+  } finally { dot?.classList.remove('busy'); }
+}
+
+// Synchronizuj po każdej zmianie (z opóźnieniem), przy otwarciu i po powrocie do aplikacji
+let timer: number | undefined;
+setOnChange(() => { clearTimeout(timer); timer = setTimeout(() => runSync(), 2000); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') runSync(); });
+addEventListener('online', () => runSync());
+
 if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register('./sw.js');
 navigator.storage?.persist?.(); // prośba, by przeglądarka nie czyściła danych
 route();
+runSync();

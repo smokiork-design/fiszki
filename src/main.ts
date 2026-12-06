@@ -1,8 +1,12 @@
 import './style.css';
-import { db, dueCards, deleteDeck, listDecks, listCards, countCards, addDeck, addCards, deleteCard, addBuiltinDeck, hasDeckUid, setOnChange, setDeckArchived, type Card, type Deck } from './db';
+import { db, deleteDeck, listDecks, listCards, countCards, addDeck, addCards, deleteCard, addBuiltinDeck, hasDeckUid, setOnChange, setDeckArchived, setDeckExam, type Card, type Deck } from './db';
 import { settings, syncNow, exportFile, importFile } from './sync';
 import { answer, grades, preview } from './srs';
 import { parseCsv } from './csv';
+import { todayCards, examPlan, examActive, daysLeft, dayKey, parseDay, plural } from './exam';
+import { rich, hasRich, loadKatex, absolutizeImages } from './rich';
+import { computeStats, reviewChart } from './stats';
+import { initTheme, cycleTheme } from './theme';
 
 const root = document.getElementById('app')!;
 let view: HTMLElement = root;
@@ -27,6 +31,7 @@ async function route() {
   if (page === 'deck' && id) await deckView(Number(id));
   else if (page === 'review' && id) await reviewView(Number(id));
   else if (page === 'sync') await syncView();
+  else if (page === 'stats') await statsView();
   else await homeView();
   if (gen === renderGen) root.replaceChildren(target);
 }
@@ -36,7 +41,7 @@ window.addEventListener('hashchange', route);
 async function homeView() {
   const app = view; // widok przypięty do tego renderowania
   const decks = await listDecks();
-  const stats = await Promise.all(decks.map(d => Promise.all([countCards(d.id!), dueCards(d.id!).then(c => c.length)])));
+  const stats = await Promise.all(decks.map(d => Promise.all([countCards(d.id!), todayCards(d).then(c => c.length)])));
   const active = h('ul', { className: 'list' });
   const archived = h('ul', { className: 'list' });
   let dueTotal = 0, archivedCount = 0;
@@ -54,8 +59,9 @@ async function homeView() {
     route();
   };
   const activeCount = decks.length - archivedCount;
+  const streak = (await computeStats()).streak;
   app.append(
-    h('h1', {}, 'Twoje talie'),
+    h('h1', {}, 'Twoje talie', streak ? h('a', { href: '#/stats', className: 'streak', title: 'Seria dni nauki z rzędu' }, `🔥 ${streak} ${plural(streak, 'dzień', 'dni', 'dni')}`) : ''),
     activeCount ? h('p', { className: 'muted' }, dueTotal ? `Dziś do powtórki: ${dueTotal} kart` : 'Na dziś wszystko powtórzone ✓') : '',
     activeCount ? active : h('p', { className: 'muted' }, decks.length ? 'Wszystkie talie są odłożone. Przywróć którąś poniżej.' : 'Nie masz jeszcze żadnej talii.'),
     form,
@@ -75,7 +81,8 @@ function deckRow(d: Deck, total: number, due: number, isArchived: boolean) {
   toggle.onclick = async () => { await setDeckArchived(d.id!, !isArchived); route(); };
   const status = isArchived ? h('span', { className: 'muted' }, due ? `${due} czeka` : '')
     : due ? h('a', { href: `#/review/${d.id}`, className: 'badge' }, `${due} do powtórki`) : h('span', { className: 'muted' }, 'gotowe ✓');
-  return h('li', {}, h('a', { href: `#/deck/${d.id}`, className: 'grow' }, d.name, h('small', {}, ` ${total} kart`)), status, toggle);
+  const exam = !isArchived && examActive(d) ? h('small', { className: 'exam-tag' }, ` · 🎯 kolokwium za ${daysLeft(d.examDate!)} ${plural(daysLeft(d.examDate!), 'dzień', 'dni', 'dni')}`) : '';
+  return h('li', {}, h('a', { href: `#/deck/${d.id}`, className: 'grow' }, d.name, h('small', {}, ` ${total} kart`), exam), status, toggle);
 }
 
 // ---------- Talia: karty, dodawanie, import ----------
@@ -84,11 +91,22 @@ async function deckView(deckId: number) {
   const deck = await db.decks.get(deckId);
   if (!deck || deck.deleted) { location.hash = '#/'; return; }
   const cards = (await listCards(deckId)).sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
-  const due = (await dueCards(deckId)).length;
+  const due = (await todayCards(deck)).length;
 
-  const front = h('textarea', { placeholder: 'Przód (pytanie)', required: true, rows: 2 });
-  const back = h('textarea', { placeholder: 'Tył (odpowiedź)', required: true, rows: 3 });
-  const form = h('form', { className: 'stack' }, front, back, h('button', {}, 'Dodaj kartę'));
+  const front = h('textarea', { placeholder: 'Przód (pytanie). Wzory: $R = \\rho \\frac{l}{S}$', required: true, rows: 2 });
+  const back = h('textarea', { placeholder: 'Tył (odpowiedź). Obrazek: ![schemat](https://…/obwod.png)', required: true, rows: 3 });
+  // podgląd pojawia się, gdy w karcie jest wzór albo obrazek
+  const previewBox = h('div', { className: 'card preview', hidden: true });
+  const updatePreview = () => {
+    const show = hasRich(front.value) || hasRich(back.value);
+    previewBox.hidden = !show;
+    if (show) previewBox.replaceChildren(h('small', {}, 'Podgląd'), rich(front.value), h('hr'), rich(back.value));
+  };
+  front.oninput = back.oninput = updatePreview;
+  const submit = h('button', {}, 'Dodaj kartę');
+  const form = h('form', { className: 'stack' }, front, back, previewBox, submit);
+  // Ctrl+Enter (Cmd+Enter na Macu) dodaje kartę bez sięgania po myszkę
+  form.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit(); } };
   form.onsubmit = async e => {
     e.preventDefault();
     await addCards(deckId, [[front.value.trim(), back.value.trim()]]);
@@ -110,7 +128,9 @@ async function deckView(deckId: number) {
   for (const c of cards) {
     const del = h('button', { className: 'ghost', title: 'Usuń' }, '✕');
     del.onclick = async () => { if (confirm('Usunąć kartę?')) { await deleteCard(c.id!); route(); } };
-    list.append(h('li', {}, h('div', { className: 'grow' }, h('b', {}, c.front), h('div', { className: 'muted' }, c.back)), del));
+    const q = rich(c.front); q.classList.add('front');
+    const a = rich(c.back); a.classList.add('muted');
+    list.append(h('li', {}, h('div', { className: 'grow' }, q, a), del));
   }
 
   const archive = h('button', { className: 'ghost' }, deck.archived ? 'Przywróć do aktywnych talii' : 'Odłóż do nieużywanych');
@@ -122,10 +142,11 @@ async function deckView(deckId: number) {
   app.append(
     h('h1', {}, deck.name),
     deck.archived ? h('p', { className: 'muted' }, 'Ta talia jest odłożona do nieużywanych. Możesz ją powtarzać, ale nie liczy się do dzisiejszych powtórek.') : '',
-    due ? h('a', { href: `#/review/${deckId}`, className: 'button big' }, `Powtórz ${due} kart`) : h('p', { className: 'muted' }, 'Na dziś wszystko powtórzone.'),
+    due ? h('a', { href: `#/review/${deckId}`, className: 'button big', title: 'Klawisz R' }, `Powtórz ${due} kart`) : h('p', { className: 'muted' }, 'Na dziś wszystko powtórzone.'),
+    await examSection(deck),
     h('h2', {}, 'Nowa karta'), form,
     h('details', {}, h('summary', {}, 'Import z CSV'),
-      h('p', { className: 'muted' }, 'Dwie kolumny: przód i tył. Separator: przecinek, średnik lub tabulator (eksport z Anki „Notes in Plain Text” też działa).'), file),
+      h('p', { className: 'muted' }, 'Dwie kolumny: przód i tył. Separator: przecinek, średnik lub tabulator (eksport z Anki „Notes in Plain Text” też działa). Wzory LaTeX wpisuj między $…$; pole ze wzorem zawierającym przecinek weź w cudzysłów.'), file),
     h('h2', {}, `Karty (${cards.length})`), list, h('div', { className: 'row actions' }, archive, delDeck),
   );
 }
@@ -134,40 +155,54 @@ async function deckView(deckId: number) {
 async function reviewView(deckId: number) {
   const app = view; // widok przypięty do tego renderowania
   const deck = await db.decks.get(deckId);
-  let queue: Card[] = (await dueCards(deckId)).sort(() => Math.random() - 0.5);
+  if (!deck || deck.deleted) { location.hash = '#/'; return; }
+  let extra = 0; // nowe karty dobrane ponad plan kolokwium
+  let queue: Card[] = (await todayCards(deck)).sort(() => Math.random() - 0.5);
   let done = 0;
+  const myHash = location.hash;
 
   const show = async () => {
-    app.replaceChildren();
     // Karty z oceną "Nie wiem" wracają po kilku minutach: dociągamy je do kolejki
-    if (!queue.length) queue = await dueCards(deckId);
+    if (!queue.length) queue = await todayCards(deck, extra);
+    app.replaceChildren();
     const card = queue.shift();
     if (!card) {
-      app.append(h('h1', {}, 'Koniec na teraz 🎉'), h('p', {}, `Powtórzone karty: ${done}.`), h('a', { href: '#/', className: 'button' }, 'Wróć do talii'));
+      const plan = await examPlan(deck);
+      const more = plan && plan.newLeft ? Math.min(plan.newLeft, Math.max(5, plan.quota)) : 0;
+      const moreBtn = h('button', { className: 'ghost' }, `Dobierz ${more} nowych kart ponad plan`);
+      moreBtn.onclick = async () => { extra += more; queue = await todayCards(deck, extra); show(); };
+      app.append(h('h1', {}, 'Koniec na teraz 🎉'), h('p', {}, `Powtórzone karty: ${done}.`),
+        plan ? h('p', { className: 'muted' }, `Plan na kolokwium wykonany na dziś. Zostało ${plan.newLeft} nowych kart na ${plan.daysLeft} ${plural(plan.daysLeft, 'dzień', 'dni', 'dni')}.`) : '',
+        h('div', { className: 'row' }, h('a', { href: '#/', className: 'button' }, 'Wróć do talii'), more ? moreBtn : ''));
       return;
     }
-    const answerBox = h('div', { className: 'answer', hidden: true }, card.back);
+    const answerBox = h('div', { className: 'answer', hidden: true }, rich(card.back));
     const buttons = h('div', { className: 'grades', hidden: true });
-    const p = preview(card);
-    for (const g of grades) {
-      const b = h('button', { className: g.cls }, g.label, h('small', {}, p[g.grade]));
-      b.onclick = async () => { await answer(card, g.grade); done++; show(); };
+    const p = preview(card, deck);
+    grades.forEach((g, i) => {
+      const b = h('button', { className: g.cls, title: `Klawisz ${i + 1}` }, g.label, h('small', {}, p[g.grade]));
+      b.onclick = async () => { buttons.querySelectorAll('button').forEach(x => (x.disabled = true)); await answer(card, g.grade, deck); done++; show(); };
       buttons.append(b);
-    }
-    const reveal = h('button', { className: 'big' }, 'Pokaż odpowiedź');
+    });
+    const reveal = h('button', { className: 'big reveal' }, 'Pokaż odpowiedź');
     reveal.onclick = () => { answerBox.hidden = false; buttons.hidden = false; reveal.remove(); };
+    const q = rich(card.front); q.classList.add('question');
     app.append(
-      h('p', { className: 'muted' }, `${deck?.name ?? ''} · zostało ${queue.length + 1}`),
-      h('div', { className: 'card' }, h('div', { className: 'question' }, card.front), answerBox),
+      h('p', { className: 'muted' }, `${deck.name} · zostało ${queue.length + 1}`),
+      h('div', { className: 'card' }, q, answerBox),
       reveal, buttons,
+      h('p', { className: 'keys-hint' }, 'Spacja: pokaż odpowiedź · 1–4: ocena · Esc: wyjście · ?: wszystkie skróty'),
     );
   };
-  // Skróty klawiszowe na komputerze: spacja = pokaż, 1-4 = ocena
+  // Skróty klawiszowe na komputerze: spacja/Enter = pokaż, 1-4 = ocena, Esc = wyjście
   const onKey = (e: KeyboardEvent) => {
-    if (!location.hash.startsWith('#/review')) { removeEventListener('keydown', onKey); return; }
+    if (location.hash !== myHash || !app.isConnected) { removeEventListener('keydown', onKey); return; }
+    if (typing(e)) return;
     const btns = app.querySelectorAll<HTMLButtonElement>('.grades button');
-    if (e.key === ' ') { app.querySelector<HTMLButtonElement>('button.big')?.click(); e.preventDefault(); }
-    else if (/^[1-4]$/.test(e.key) && !btns[0]?.closest('[hidden]')) btns[Number(e.key) - 1]?.click();
+    const shown = btns[0] && !btns[0].closest('[hidden]');
+    if ((e.key === ' ' || e.key === 'Enter') && !shown) { app.querySelector<HTMLButtonElement>('button.reveal')?.click(); e.preventDefault(); }
+    else if (/^[1-4]$/.test(e.key) && shown) btns[Number(e.key) - 1]?.click();
+    else if (e.key === 'Escape') location.hash = `#/deck/${deckId}`;
   };
   addEventListener('keydown', onKey);
   show();
@@ -204,7 +239,7 @@ async function builtinSection(app: HTMLElement) {
       try {
         const res = await fetch(it.url, { cache: 'no-store' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const rows = parseCsv(await res.text());
+        const rows = parseCsv(await res.text()).map(([f, b]) => [absolutizeImages(f, it.url), absolutizeImages(b, it.url)] as [string, string]);
         const id = await addBuiltinDeck(it.id, it.name, rows);
         location.hash = `#/deck/${id}`;
       } catch (e) {
@@ -216,6 +251,106 @@ async function builtinSection(app: HTMLElement) {
   }
   app.append(h('h2', {}, 'Gotowe talie'), list);
 }
+
+// ---------- Tryb przed kolokwium ----------
+async function examSection(deck: Deck) {
+  const plan = await examPlan(deck);
+  const date = h('input', { type: 'date', value: deck.examDate ?? '', min: dayKey(Date.now()) });
+  const save = h('button', {}, deck.examDate ? 'Zmień datę' : 'Ustaw');
+  const clear = h('button', { type: 'button', className: 'ghost' }, 'Usuń termin');
+  clear.onclick = async () => { await setDeckExam(deck.id!, ''); route(); };
+  const form = h('form', { className: 'row exam-form' }, date, save);
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (!date.value) return;
+    await setDeckExam(deck.id!, date.value);
+    route();
+  };
+  const box = h('details', { className: 'exam', open: !!plan },
+    h('summary', {}, plan ? `🎯 Kolokwium za ${plan.daysLeft} ${plural(plan.daysLeft, 'dzień', 'dni', 'dni')}` : '🎯 Tryb przed kolokwium'));
+  if (plan) {
+    const pct = plan.total ? Math.round((plan.learned / plan.total) * 100) : 100;
+    const todayNew = Math.max(0, plan.quota - plan.newToday);
+    const bar = h('span');
+    bar.style.width = `${pct}%`;
+    box.append(
+      h('div', { className: 'progress', title: `${pct}% talii przerobione` }, bar),
+      h('p', {}, plan.newLeft
+        ? `Przerobione ${plan.learned} z ${plan.total} kart. Plan: około ${plan.quota} ${plural(plan.quota, 'nowa karta', 'nowe karty', 'nowych kart')} dziennie` + (todayNew ? `, dziś zostało jeszcze ${todayNew}.` : ', dzisiejsza porcja zrobiona ✓')
+        : 'Cała talia przerobiona ✓ Do egzaminu zostają powtórki, a karty, które wypadałyby po egzaminie, wrócą w ostatnich dniach przed nim.'),
+      h('p', { className: 'muted' }, `Data: ${new Date(parseDay(deck.examDate!)).toLocaleDateString('pl-PL', { weekday: 'long', day: 'numeric', month: 'long' })}.`),
+    );
+  } else {
+    if (deck.examDate) box.append(h('p', { className: 'muted' }, 'Termin kolokwium minął. Ustaw nowy albo usuń termin, żeby wrócić do zwykłych powtórek.'));
+    box.append(h('p', { className: 'muted' }, 'Podaj datę egzaminu, a aplikacja rozłoży nowe karty na dni, które zostały, i dopilnuje, żeby żadna powtórka nie wypadła po egzaminie.'));
+  }
+  box.append(form, deck.examDate ? clear : '');
+  return box;
+}
+
+// ---------- Statystyki ----------
+async function statsView() {
+  const app = view;
+  const s = await computeStats();
+  const tile = (value: string, label: string, title = '') => h('div', { className: 'tile', title }, h('b', {}, value), h('small', {}, label));
+  const hardest = h('ul', { className: 'list cards' });
+  for (const x of s.hardest) {
+    const q = rich(x.card.front); q.classList.add('front');
+    const a = rich(x.card.back); a.classList.add('muted');
+    hardest.append(h('li', {},
+      h('div', { className: 'grow' }, q, a, h('small', {}, h('a', { href: `#/deck/${x.deck.id}` }, x.deck.name), ` · zapomniana ${x.lapses}×, „Nie wiem” ${x.again}×`))));
+  }
+  app.append(
+    h('h1', {}, 'Statystyki'),
+    h('div', { className: 'tiles' },
+      tile(`🔥 ${s.streak}`, `${plural(s.streak, 'dzień', 'dni', 'dni')} z rzędu`, s.studiedToday || !s.streak ? '' : 'Powtórz coś dzisiaj, żeby nie przerwać serii'),
+      tile(String(s.best), 'najdłuższa seria'),
+      tile(String(s.today), 'powtórek dziś'),
+      tile(s.retention30 === null ? '–' : `${Math.round(s.retention30 * 100)}%`, 'trafność, 30 dni', 'Odsetek ocen innych niż „Nie wiem” w ostatnich 30 dniach'),
+    ),
+    !s.studiedToday && s.streak ? h('p', { className: 'muted' }, 'Dziś jeszcze bez powtórek. Powtórz choć jedną kartę, żeby utrzymać serię.') : '',
+    h('h2', {}, 'Powtórki dziennie, ostatnie 30 dni'),
+    s.totalReviews ? reviewChart(s.days) : h('p', { className: 'muted' }, 'Brak historii. Wykres pojawi się po pierwszych powtórkach.'),
+    h('h2', {}, 'Najtrudniejsze karty'),
+    s.hardest.length ? hardest : h('p', { className: 'muted' }, 'Na razie żadna karta nie sprawia problemów.'),
+    h('p', { className: 'muted' }, `Wszystkich powtórek: ${s.totalReviews}. Historia synchronizuje się przez Gist razem z kartami.`),
+  );
+}
+
+// ---------- Skróty klawiszowe ----------
+const typing = (e: KeyboardEvent) => {
+  const t = e.target as HTMLElement | null;
+  return e.ctrlKey || e.metaKey || e.altKey || !!t?.closest('input, textarea, select, [contenteditable]');
+};
+
+const SHORTCUTS: [string, string][] = [
+  ['Spacja / Enter', 'pokaż odpowiedź (w powtórce)'], ['1 2 3 4', 'Nie wiem / Trudne / Dobrze / Łatwe'],
+  ['Esc', 'wyjście z powtórki, zamknięcie okna'], ['R', 'zacznij powtórkę talii'], ['N', 'nowa karta w talii'],
+  ['Ctrl+Enter', 'dodaj kartę z formularza'], ['H', 'lista talii'], ['S', 'statystyki'], ['D', 'motyw: auto / jasny / ciemny'], ['?', 'ta lista'],
+];
+function showHelp() {
+  if (document.querySelector('dialog.help')) return;
+  const dlg = h('dialog', { className: 'help' },
+    h('h2', {}, 'Skróty klawiszowe'),
+    h('table', {}, ...SHORTCUTS.map(([k, v]) => h('tr', {}, h('td', {}, h('kbd', {}, k)), h('td', {}, v)))),
+    h('form', { method: 'dialog' }, h('button', {}, 'Zamknij')));
+  dlg.addEventListener('close', () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+addEventListener('keydown', e => {
+  if (typing(e) || document.querySelector('dialog[open]')) return;
+  const [, page, id] = location.hash.split('/');
+  const k = e.key.toLowerCase();
+  if (e.key === '?') showHelp();
+  else if (k === 'd') cycleTheme();
+  else if (k === 's') location.hash = '#/stats';
+  else if (k === 'h') location.hash = '#/';
+  else if (page === 'deck' && id && k === 'r') root.querySelector<HTMLAnchorElement>('a.big')?.click();
+  else if (page === 'deck' && id && k === 'n') { root.querySelector<HTMLTextAreaElement>('textarea')?.focus(); e.preventDefault(); }
+  else if (page === 'stats' && e.key === 'Escape') history.back();
+});
 
 // ---------- Synchronizacja ----------
 async function syncView() {
@@ -289,5 +424,8 @@ addEventListener('online', () => runSync());
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register('./sw.js');
 navigator.storage?.persist?.(); // prośba, by przeglądarka nie czyściła danych
+initTheme();
 route();
+// KaTeX wczytujemy w tle od razu, żeby wzory działały też później bez internetu
+setTimeout(() => void loadKatex(), 500);
 runSync();

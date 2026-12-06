@@ -11,9 +11,13 @@
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="./icon-180.png" />
   <title>Fiszki</title>
+  <script>
+    // motyw ustawiamy przed pierwszym malowaniem, żeby ekran nie mignął na biało
+    try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
+  </script>
 </head>
 <body>
-  <header><a href="#/" class="logo">📚 Fiszki</a><a href="#/sync" class="sync" title="Synchronizacja">⟳ Sync</a></header>
+  <header><a href="#/" class="logo">📚 Fiszki</a><nav><a href="#/stats" class="navlink" title="Statystyki (S)">📊<span> Statystyki</span></a><button type="button" class="navlink theme" title="Motyw (D)"></button><a href="#/sync" class="sync" title="Synchronizacja">⟳ Sync</a></nav></header>
   <main id="app"></main>
   <script type="module" src="./src/main.ts"></script>
 </body>

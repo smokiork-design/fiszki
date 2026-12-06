@@ -5,7 +5,8 @@ import { createEmptyCard, type Card as SrsState } from 'ts-fsrs';
 // updatedAt: kiedy rekord ostatnio zmieniono; przy synchronizacji wygrywa nowszy
 // deleted: usunięcie jako znacznik, żeby inne urządzenia też się o nim dowiedziały
 // archived: talia odłożona do „nieużywanych teraz” (karty i postępy zostają)
-export interface Deck { id?: number; uid: string; name: string; createdAt: Date; updatedAt: number; deleted?: 0 | 1; archived?: 0 | 1; }
+// examDate: dzień kolokwium (RRRR-MM-DD) albo '' / brak, gdy talia nie ma terminu
+export interface Deck { id?: number; uid: string; name: string; createdAt: Date; updatedAt: number; deleted?: 0 | 1; archived?: 0 | 1; examDate?: string; }
 export interface Card {
   id?: number;
   uid: string;
@@ -18,7 +19,8 @@ export interface Card {
   updatedAt: number;
   deleted?: 0 | 1;
 }
-export interface Review { id?: number; cardId: number; rating: number; at: Date; }
+// Historia ocen: potrzebna do statystyk; uid pozwala scalać ją między urządzeniami
+export interface Review { id?: number; uid: string; cardId: number; rating: number; at: Date; }
 
 class FiszkiDB extends Dexie {
   decks!: Table<Deck, number>;
@@ -38,6 +40,11 @@ class FiszkiDB extends Dexie {
       const now = Date.now();
       await tx.table('decks').toCollection().modify(d => { d.uid ??= uid(); d.updatedAt ??= now; d.deleted ??= 0; });
       await tx.table('cards').toCollection().modify(c => { c.uid ??= uid(); c.updatedAt ??= now; c.deleted ??= 0; });
+    });
+    this.version(3).stores({
+      reviews: '++id, &uid, cardId, at',
+    }).upgrade(async tx => {
+      await tx.table('reviews').toCollection().modify(r => { r.uid ??= uid(); });
     });
   }
 }
@@ -84,6 +91,14 @@ export async function deleteCard(id: number) {
 
 export async function setDeckArchived(deckId: number, archived: boolean) {
   return changed(await db.decks.update(deckId, { archived: archived ? 1 : 0, updatedAt: Date.now() }));
+}
+
+export async function setDeckExam(deckId: number, examDate: string) {
+  return changed(await db.decks.update(deckId, { examDate, updatedAt: Date.now() }));
+}
+
+export async function addReview(cardId: number, rating: number, at: Date) {
+  return changed(await db.reviews.add({ uid: uid(), cardId, rating, at }));
 }
 
 export async function deleteDeck(deckId: number) {

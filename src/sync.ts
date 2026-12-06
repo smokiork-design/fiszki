@@ -3,19 +3,22 @@
  * Każde urządzenie: pobiera plik z Gista, scala go z lokalną bazą (nowszy updatedAt wygrywa),
  * zapisuje wynik lokalnie i z powrotem do Gista. Token trzymany tylko w localStorage.
  */
-import { db, type Card, type Deck } from './db';
+import { db, type Card, type Deck, type Review } from './db';
 
 const FILE = 'fiszki-sync.json';
 const DESC = 'Fiszki: dane synchronizacji (nie edytuj ręcznie)';
 const API = 'https://api.github.com';
 
-// archived jest opcjonalne, bo starsze zrzuty (i kopie zapasowe) go nie mają
-export interface SyncDeck { uid: string; name: string; createdAt: number; updatedAt: number; deleted: 0 | 1; archived?: 0 | 1; }
+// archived i examDate są opcjonalne, bo starsze zrzuty (i kopie zapasowe) ich nie mają
+export interface SyncDeck { uid: string; name: string; createdAt: number; updatedAt: number; deleted: 0 | 1; archived?: 0 | 1; examDate?: string; }
 export interface SyncCard {
   uid: string; deckUid: string; front: string; back: string;
   srs: Card['srs']; createdAt: number; updatedAt: number; deleted: 0 | 1;
 }
-export interface Snapshot { version: 1; decks: SyncDeck[]; cards: SyncCard[]; }
+// Historia ocen w zwartej postaci [uid, uid karty, ocena, czas w ms], żeby Gist nie puchł.
+// Oceny się nie zmieniają, więc scalanie to zwykła suma zbiorów.
+export type SyncReview = [string, string, number, number];
+export interface Snapshot { version: 1; decks: SyncDeck[]; cards: SyncCard[]; reviews?: SyncReview[]; }
 
 export const settings = {
   get token() { return localStorage.getItem('sync.token') ?? ''; },
@@ -46,7 +49,7 @@ async function findOrCreateGist(): Promise<string> {
     if (hit) return (settings.gistId = hit.id);
     if (list.length < 100) break;
   }
-  const empty: Snapshot = { version: 1, decks: [], cards: [] };
+  const empty: Snapshot = { version: 1, decks: [], cards: [], reviews: [] };
   const g = await gh('/gists', { method: 'POST', body: JSON.stringify({ description: DESC, public: false, files: { [FILE]: { content: JSON.stringify(empty) } } }) });
   return (settings.gistId = g.id);
 }
@@ -61,15 +64,17 @@ async function readRemote(id: string): Promise<Snapshot> {
 }
 
 async function exportLocal(): Promise<Snapshot> {
-  const [decks, cards] = await Promise.all([db.decks.toArray(), db.cards.toArray()]);
+  const [decks, cards, reviews] = await Promise.all([db.decks.toArray(), db.cards.toArray(), db.reviews.toArray()]);
   const deckUid = new Map(decks.map(d => [d.id!, d.uid]));
+  const cardUid = new Map(cards.map(c => [c.id!, c.uid]));
   return {
     version: 1,
-    decks: decks.map(d => ({ uid: d.uid, name: d.name, createdAt: +new Date(d.createdAt), updatedAt: d.updatedAt, deleted: d.deleted ?? 0, archived: d.archived ?? 0 })),
+    decks: decks.map(d => ({ uid: d.uid, name: d.name, createdAt: +new Date(d.createdAt), updatedAt: d.updatedAt, deleted: d.deleted ?? 0, archived: d.archived ?? 0, examDate: d.examDate ?? '' })),
     cards: cards.filter(c => deckUid.has(c.deckId)).map(c => ({
       uid: c.uid, deckUid: deckUid.get(c.deckId)!, front: c.front, back: c.back, srs: c.srs,
       createdAt: +new Date(c.createdAt), updatedAt: c.updatedAt, deleted: c.deleted ?? 0,
     })),
+    reviews: reviews.filter(r => cardUid.has(r.cardId)).map(r => [r.uid, cardUid.get(r.cardId)!, r.rating, +new Date(r.at)]),
   };
 }
 
@@ -80,19 +85,21 @@ export function merge(a: Snapshot, b: Snapshot): Snapshot {
     for (const r of [...x, ...y]) { const cur = m.get(r.uid); if (!cur || r.updatedAt > cur.updatedAt) m.set(r.uid, r); }
     return [...m.values()];
   };
-  // brak pola archived (stary zrzut) traktujemy jak aktywną talię, żeby zrzuty dało się porównać
-  const norm = (d: SyncDeck[]) => d.map(x => ({ ...x, archived: x.archived ?? 0 }));
-  return { version: 1, decks: pick(norm(a.decks), norm(b.decks)), cards: pick(a.cards, b.cards) };
+  // brak pól archived/examDate (stary zrzut) traktujemy jak aktywną talię bez egzaminu, żeby zrzuty dało się porównać
+  const norm = (d: SyncDeck[]) => d.map(x => ({ ...x, archived: x.archived ?? 0, examDate: x.examDate ?? '' }));
+  const reviews = new Map<string, SyncReview>();
+  for (const r of [...(a.reviews ?? []), ...(b.reviews ?? [])]) if (!reviews.has(r[0])) reviews.set(r[0], r);
+  return { version: 1, decks: pick(norm(a.decks), norm(b.decks)), cards: pick(a.cards, b.cards), reviews: [...reviews.values()] };
 }
 
 /** Zapisuje scalony zrzut do lokalnej bazy (tylko rekordy, które się zmieniły). */
 export async function applyLocal(s: Snapshot) {
-  await db.transaction('rw', db.decks, db.cards, async () => {
+  await db.transaction('rw', db.decks, db.cards, db.reviews, async () => {
     const localDecks = new Map((await db.decks.toArray()).map(d => [d.uid, d]));
     for (const d of s.decks) {
       const cur = localDecks.get(d.uid);
       if (cur && cur.updatedAt >= d.updatedAt) continue;
-      const row: Deck = { uid: d.uid, name: d.name, createdAt: new Date(d.createdAt), updatedAt: d.updatedAt, deleted: d.deleted, archived: d.archived ?? 0 };
+      const row: Deck = { uid: d.uid, name: d.name, createdAt: new Date(d.createdAt), updatedAt: d.updatedAt, deleted: d.deleted, archived: d.archived ?? 0, examDate: d.examDate ?? '' };
       if (cur) await db.decks.update(cur.id!, row); else localDecks.set(d.uid, { ...row, id: await db.decks.add(row) });
     }
     const localCards = new Map((await db.cards.toArray()).map(c => [c.uid, c]));
@@ -103,8 +110,15 @@ export async function applyLocal(s: Snapshot) {
       if (!deck) continue;
       const srs = reviveSrs(c.srs);
       const row: Card = { uid: c.uid, deckId: deck.id!, front: c.front, back: c.back, srs, due: srs.due.getTime(), createdAt: new Date(c.createdAt), updatedAt: c.updatedAt, deleted: c.deleted };
-      if (cur) await db.cards.update(cur.id!, row); else await db.cards.add(row);
+      if (cur) await db.cards.update(cur.id!, row); else localCards.set(c.uid, { ...row, id: await db.cards.add(row) });
     }
+    const haveReviews = new Set((await db.reviews.toArray()).map(r => r.uid));
+    const fresh: Review[] = [];
+    for (const [ruid, cuid, rating, at] of s.reviews ?? []) {
+      const card = localCards.get(cuid);
+      if (card && !haveReviews.has(ruid)) fresh.push({ uid: ruid, cardId: card.id!, rating, at: new Date(at) });
+    }
+    if (fresh.length) await db.reviews.bulkAdd(fresh);
   });
 }
 

@@ -31,7 +31,25 @@ iPhone instaluje PWA tylko z adresu HTTPS, więc aplikację trzeba wrzucić na h
 W aplikacji kliknij „Sync”, utwórz token GitHub z samym uprawnieniem `gist` i wklej go na każdym urządzeniu. Dane trafiają do jednego sekretnego Gista (`fiszki-sync.json`). Przy konflikcie wygrywa nowsza zmiana danej karty lub talii. Token jest przechowywany tylko lokalnie w przeglądarce.
 
 ## Dodawanie gotowych talii
-Wrzuć plik CSV do `public/talie/` i dopisz go do `public/talie/index.json`. Po wypchnięciu na `main` talia pojawi się w sekcji „Gotowe talie”.
+Aplikacja bierze „Gotowe talie” z dwóch miejsc:
+
+1. **Gałąź `talie` (na żywo).** Przy każdym otwarciu listy talii aplikacja pobiera
+   `https://raw.githubusercontent.com/smokiork-design/fiszki/talie/index.json` i pliki CSV obok niego.
+   Nowa talia pojawia się od razu po wypchnięciu na tę gałąź (najwyżej po kilku minutach cache GitHuba),
+   bez merge'a i bez wdrożenia na Pages.
+2. `public/talie/` na `main`: talie wbudowane w aplikację. Wymagają merge'a i wdrożenia.
+
+### Jak opublikować nową talię na gałęzi `talie`
+```
+git fetch origin talie
+git worktree add ../talie-br talie
+cd ../talie-br
+# 1. dodaj plik CSV: dwie kolumny (przód, tył), separator , ; lub tab
+# 2. dopisz wpis do index.json: { "id": "unikalny-id", "name": "Nazwa talii", "file": "plik.csv" }
+git add -A && git commit -m "Talia: …" && git push origin talie
+```
+Zasady: `id` musi być unikalne i stałe (po nim aplikacja rozpoznaje dodaną talię). Karty są numerowane
+według kolejności wierszy, więc poprawiając talię dopisuj nowe karty na końcu pliku.
 
 ## Struktura
 - `src/db.ts` model danych i baza (Dexie/IndexedDB)

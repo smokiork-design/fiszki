@@ -55,7 +55,10 @@ async function homeView() {
     route();
   };
   app.append(h('h1', {}, 'Twoje talie'), decks.length ? list : h('p', { className: 'muted' }, 'Nie masz jeszcze żadnej talii.'), form);
-  await builtinSection(app);
+  // Lista gotowych talii dociąga się z sieci w tle, żeby nie blokować ekranu startowego
+  const ready = h('div');
+  app.append(ready);
+  void builtinSection(ready);
 }
 
 // ---------- Talia: karty, dodawanie, import ----------
@@ -149,21 +152,44 @@ async function reviewView(deckId: number) {
   show();
 }
 
-// ---------- Gotowe talie wbudowane w aplikację ----------
+// ---------- Gotowe talie: wbudowane w aplikację i publikowane na żywo ----------
+// Talie na gałęzi `talie` w repozytorium są czytane prosto z GitHuba przy każdym otwarciu
+// listy, więc nowa talia pojawia się w aplikacji bez merge'a i bez nowego wdrożenia.
+const LIVE_DECKS = 'https://raw.githubusercontent.com/smokiork-design/fiszki/talie/';
+type DeckItem = { id: string; name: string; file: string };
+
+async function fetchDeckList(base: string, live: boolean): Promise<(DeckItem & { url: string })[]> {
+  try {
+    const url = live ? `${base}index.json?t=${Date.now()}` : `${base}index.json`;
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) return [];
+    const items: DeckItem[] = await res.json();
+    return items.filter(it => it?.id && it.name && it.file).map(it => ({ ...it, url: new URL(it.file, new URL(base, location.href)).href }));
+  } catch { return []; }
+}
+
 async function builtinSection(app: HTMLElement) {
-  let items: { id: string; name: string; file: string }[] = [];
-  try { items = await (await fetch('./talie/index.json')).json(); } catch { return; }
+  const [local, live] = await Promise.all([fetchDeckList('./talie/', false), fetchDeckList(LIVE_DECKS, true)]);
+  const items = new Map<string, DeckItem & { url: string }>();
+  for (const it of [...local, ...live]) if (!items.has(it.id)) items.set(it.id, it);
   const missing = [];
-  for (const it of items) if (!(await hasDeckUid(`builtin:${it.id}`))) missing.push(it);
+  for (const it of items.values()) if (!(await hasDeckUid(`builtin:${it.id}`))) missing.push(it);
   if (!missing.length) return;
   const list = h('ul', { className: 'list' });
   for (const it of missing) {
     const add = h('button', {}, 'Dodaj');
     add.onclick = async () => {
       add.disabled = true;
-      const rows = parseCsv(await (await fetch(`./talie/${it.file}`)).text());
-      const id = await addBuiltinDeck(it.id, it.name, rows);
-      location.hash = `#/deck/${id}`;
+      try {
+        const res = await fetch(it.url, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const rows = parseCsv(await res.text());
+        const id = await addBuiltinDeck(it.id, it.name, rows);
+        location.hash = `#/deck/${id}`;
+      } catch (e) {
+        add.disabled = false;
+        alert(`Nie udało się pobrać talii (${(e as Error).message}). Sprawdź internet.`);
+      }
     };
     list.append(h('li', {}, h('span', { className: 'grow' }, it.name), add));
   }

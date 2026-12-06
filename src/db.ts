@@ -4,7 +4,8 @@ import { createEmptyCard, type Card as SrsState } from 'ts-fsrs';
 // uid: stały identyfikator wspólny dla wszystkich urządzeń (id jest lokalne)
 // updatedAt: kiedy rekord ostatnio zmieniono; przy synchronizacji wygrywa nowszy
 // deleted: usunięcie jako znacznik, żeby inne urządzenia też się o nim dowiedziały
-export interface Deck { id?: number; uid: string; name: string; createdAt: Date; updatedAt: number; deleted?: 0 | 1; }
+// archived: talia odłożona do „nieużywanych teraz” (karty i postępy zostają)
+export interface Deck { id?: number; uid: string; name: string; createdAt: Date; updatedAt: number; deleted?: 0 | 1; archived?: 0 | 1; }
 export interface Card {
   id?: number;
   uid: string;
@@ -81,6 +82,10 @@ export async function deleteCard(id: number) {
   return updateCard(id, { deleted: 1 });
 }
 
+export async function setDeckArchived(deckId: number, archived: boolean) {
+  return changed(await db.decks.update(deckId, { archived: archived ? 1 : 0, updatedAt: Date.now() }));
+}
+
 export async function deleteDeck(deckId: number) {
   const now = Date.now();
   await db.transaction('rw', db.decks, db.cards, async () => {
@@ -99,8 +104,8 @@ export async function addBuiltinDeck(id: string, name: string, pairs: [string, s
   const deckUid = `builtin:${id}`;
   const existing = await db.decks.where('uid').equals(deckUid).first();
   let deckId: number;
-  if (existing) { deckId = existing.id!; await db.decks.update(deckId, { deleted: 0, name, updatedAt: now }); }
-  else deckId = await db.decks.add({ uid: deckUid, name, createdAt: new Date(now), updatedAt: now, deleted: 0 });
+  if (existing) { deckId = existing.id!; await db.decks.update(deckId, { deleted: 0, archived: 0, name, updatedAt: now }); }
+  else deckId = await db.decks.add({ uid: deckUid, name, createdAt: new Date(now), updatedAt: now, deleted: 0, archived: 0 });
   const have = new Set((await db.cards.where('deckId').equals(deckId).toArray()).map(c => c.uid));
   const fresh = pairs.map(([f, b], i) => ({ ...newCard(deckId, f, b), uid: `${deckUid}:${i}` })).filter(c => !have.has(c.uid));
   await db.cards.bulkAdd(fresh);

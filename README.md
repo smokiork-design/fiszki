@@ -4,6 +4,7 @@ Prosta aplikacja PWA do nauki z fiszek. Działa offline, na Windows i na iPhonie
 
 ## Co już działa
 - Talie i karty (przód i tył), usuwanie
+- Podział talii na aktywne i nieużywane teraz: przycisk „Odłóż” chowa talię do zwiniętej sekcji „Nieużywane teraz” (karty i postępy zostają, stan synchronizuje się przez Gist), „Przywróć” wraca ją na górę
 - Powtórki z algorytmem FSRS (biblioteka `ts-fsrs`), podgląd terminu przy każdej ocenie
 - Skróty na komputerze: spacja pokazuje odpowiedź, klawisze 1-4 to oceny
 - Import z CSV/TSV (dwie kolumny; separator `,` `;` lub tab)

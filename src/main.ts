@@ -1,5 +1,5 @@
 import './style.css';
-import { db, dueCards, deleteDeck, listDecks, listCards, countCards, addDeck, addCards, deleteCard, addBuiltinDeck, hasDeckUid, setOnChange, type Card } from './db';
+import { db, dueCards, deleteDeck, listDecks, listCards, countCards, addDeck, addCards, deleteCard, addBuiltinDeck, hasDeckUid, setOnChange, setDeckArchived, type Card, type Deck } from './db';
 import { settings, syncNow, exportFile, importFile } from './sync';
 import { answer, grades, preview } from './srs';
 import { parseCsv } from './csv';
@@ -36,17 +36,16 @@ window.addEventListener('hashchange', route);
 async function homeView() {
   const app = view; // widok przypięty do tego renderowania
   const decks = await listDecks();
-  const list = h('ul', { className: 'list' });
-  for (const d of decks) {
-    const [total, due] = await Promise.all([
-      countCards(d.id!),
-      dueCards(d.id!).then(c => c.length),
-    ]);
-    list.append(h('li', {},
-      h('a', { href: `#/deck/${d.id}`, className: 'grow' }, d.name, h('small', {}, ` ${total} kart`)),
-      due ? h('a', { href: `#/review/${d.id}`, className: 'badge' }, `${due} do powtórki`) : h('span', { className: 'muted' }, 'gotowe ✓'),
-    ));
-  }
+  const stats = await Promise.all(decks.map(d => Promise.all([countCards(d.id!), dueCards(d.id!).then(c => c.length)])));
+  const active = h('ul', { className: 'list' });
+  const archived = h('ul', { className: 'list' });
+  let dueTotal = 0, archivedCount = 0;
+  decks.forEach((d, i) => {
+    const [total, due] = stats[i];
+    // Talia odłożona: bez powtórek na liście i bez wliczania do dzisiejszej sumy
+    if (d.archived) { archivedCount++; archived.append(deckRow(d, total, due, true)); }
+    else { dueTotal += due; active.append(deckRow(d, total, due, false)); }
+  });
   const input = h('input', { placeholder: 'Nazwa nowej talii, np. Analiza matematyczna', required: true });
   const form = h('form', { className: 'row' }, input, h('button', {}, 'Dodaj talię'));
   form.onsubmit = async e => {
@@ -54,11 +53,29 @@ async function homeView() {
     await addDeck(input.value.trim());
     route();
   };
-  app.append(h('h1', {}, 'Twoje talie'), decks.length ? list : h('p', { className: 'muted' }, 'Nie masz jeszcze żadnej talii.'), form);
+  const activeCount = decks.length - archivedCount;
+  app.append(
+    h('h1', {}, 'Twoje talie'),
+    activeCount ? h('p', { className: 'muted' }, dueTotal ? `Dziś do powtórki: ${dueTotal} kart` : 'Na dziś wszystko powtórzone ✓') : '',
+    activeCount ? active : h('p', { className: 'muted' }, decks.length ? 'Wszystkie talie są odłożone. Przywróć którąś poniżej.' : 'Nie masz jeszcze żadnej talii.'),
+    form,
+  );
+  if (archivedCount) app.append(h('details', { className: 'archived' },
+    h('summary', {}, `Nieużywane teraz (${archivedCount})`),
+    h('p', { className: 'muted' }, 'Karty i postępy zostają zapisane. Przywróć talię, gdy znów będziesz się z niej uczyć.'),
+    archived));
   // Lista gotowych talii dociąga się z sieci w tle, żeby nie blokować ekranu startowego
   const ready = h('div');
   app.append(ready);
   void builtinSection(ready);
+}
+
+function deckRow(d: Deck, total: number, due: number, isArchived: boolean) {
+  const toggle = h('button', { className: 'ghost', title: isArchived ? 'Przywróć do aktywnych' : 'Odłóż do nieużywanych' }, isArchived ? 'Przywróć' : 'Odłóż');
+  toggle.onclick = async () => { await setDeckArchived(d.id!, !isArchived); route(); };
+  const status = isArchived ? h('span', { className: 'muted' }, due ? `${due} czeka` : '')
+    : due ? h('a', { href: `#/review/${d.id}`, className: 'badge' }, `${due} do powtórki`) : h('span', { className: 'muted' }, 'gotowe ✓');
+  return h('li', {}, h('a', { href: `#/deck/${d.id}`, className: 'grow' }, d.name, h('small', {}, ` ${total} kart`)), status, toggle);
 }
 
 // ---------- Talia: karty, dodawanie, import ----------
@@ -96,16 +113,20 @@ async function deckView(deckId: number) {
     list.append(h('li', {}, h('div', { className: 'grow' }, h('b', {}, c.front), h('div', { className: 'muted' }, c.back)), del));
   }
 
+  const archive = h('button', { className: 'ghost' }, deck.archived ? 'Przywróć do aktywnych talii' : 'Odłóż do nieużywanych');
+  archive.onclick = async () => { await setDeckArchived(deckId, !deck.archived); route(); };
+
   const delDeck = h('button', { className: 'ghost danger' }, 'Usuń talię');
   delDeck.onclick = async () => { if (confirm(`Usunąć talię „${deck.name}” i wszystkie karty?`)) { await deleteDeck(deckId); location.hash = '#/'; } };
 
   app.append(
     h('h1', {}, deck.name),
+    deck.archived ? h('p', { className: 'muted' }, 'Ta talia jest odłożona do nieużywanych. Możesz ją powtarzać, ale nie liczy się do dzisiejszych powtórek.') : '',
     due ? h('a', { href: `#/review/${deckId}`, className: 'button big' }, `Powtórz ${due} kart`) : h('p', { className: 'muted' }, 'Na dziś wszystko powtórzone.'),
     h('h2', {}, 'Nowa karta'), form,
     h('details', {}, h('summary', {}, 'Import z CSV'),
       h('p', { className: 'muted' }, 'Dwie kolumny: przód i tył. Separator: przecinek, średnik lub tabulator (eksport z Anki „Notes in Plain Text” też działa).'), file),
-    h('h2', {}, `Karty (${cards.length})`), list, delDeck,
+    h('h2', {}, `Karty (${cards.length})`), list, h('div', { className: 'row actions' }, archive, delDeck),
   );
 }
 

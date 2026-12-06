@@ -9,7 +9,8 @@ const FILE = 'fiszki-sync.json';
 const DESC = 'Fiszki: dane synchronizacji (nie edytuj ręcznie)';
 const API = 'https://api.github.com';
 
-export interface SyncDeck { uid: string; name: string; createdAt: number; updatedAt: number; deleted: 0 | 1; }
+// archived jest opcjonalne, bo starsze zrzuty (i kopie zapasowe) go nie mają
+export interface SyncDeck { uid: string; name: string; createdAt: number; updatedAt: number; deleted: 0 | 1; archived?: 0 | 1; }
 export interface SyncCard {
   uid: string; deckUid: string; front: string; back: string;
   srs: Card['srs']; createdAt: number; updatedAt: number; deleted: 0 | 1;
@@ -64,7 +65,7 @@ async function exportLocal(): Promise<Snapshot> {
   const deckUid = new Map(decks.map(d => [d.id!, d.uid]));
   return {
     version: 1,
-    decks: decks.map(d => ({ uid: d.uid, name: d.name, createdAt: +new Date(d.createdAt), updatedAt: d.updatedAt, deleted: d.deleted ?? 0 })),
+    decks: decks.map(d => ({ uid: d.uid, name: d.name, createdAt: +new Date(d.createdAt), updatedAt: d.updatedAt, deleted: d.deleted ?? 0, archived: d.archived ?? 0 })),
     cards: cards.filter(c => deckUid.has(c.deckId)).map(c => ({
       uid: c.uid, deckUid: deckUid.get(c.deckId)!, front: c.front, back: c.back, srs: c.srs,
       createdAt: +new Date(c.createdAt), updatedAt: c.updatedAt, deleted: c.deleted ?? 0,
@@ -79,7 +80,9 @@ export function merge(a: Snapshot, b: Snapshot): Snapshot {
     for (const r of [...x, ...y]) { const cur = m.get(r.uid); if (!cur || r.updatedAt > cur.updatedAt) m.set(r.uid, r); }
     return [...m.values()];
   };
-  return { version: 1, decks: pick(a.decks, b.decks), cards: pick(a.cards, b.cards) };
+  // brak pola archived (stary zrzut) traktujemy jak aktywną talię, żeby zrzuty dało się porównać
+  const norm = (d: SyncDeck[]) => d.map(x => ({ ...x, archived: x.archived ?? 0 }));
+  return { version: 1, decks: pick(norm(a.decks), norm(b.decks)), cards: pick(a.cards, b.cards) };
 }
 
 /** Zapisuje scalony zrzut do lokalnej bazy (tylko rekordy, które się zmieniły). */
@@ -89,7 +92,7 @@ export async function applyLocal(s: Snapshot) {
     for (const d of s.decks) {
       const cur = localDecks.get(d.uid);
       if (cur && cur.updatedAt >= d.updatedAt) continue;
-      const row: Deck = { uid: d.uid, name: d.name, createdAt: new Date(d.createdAt), updatedAt: d.updatedAt, deleted: d.deleted };
+      const row: Deck = { uid: d.uid, name: d.name, createdAt: new Date(d.createdAt), updatedAt: d.updatedAt, deleted: d.deleted, archived: d.archived ?? 0 };
       if (cur) await db.decks.update(cur.id!, row); else localDecks.set(d.uid, { ...row, id: await db.decks.add(row) });
     }
     const localCards = new Map((await db.cards.toArray()).map(c => [c.uid, c]));

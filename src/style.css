@@ -35,3 +35,7 @@ header { display: flex; justify-content: space-between; align-items: center; }
 .sync { color: var(--muted); text-decoration: none; font-size: .9em; }
 .sync.busy { color: var(--accent); } .sync.err { color: #cf222e; }
 ol li { margin-bottom: 4px; }
+.archived summary { font-weight: 600; cursor: pointer; margin-bottom: 8px; }
+.archived .list li { opacity: .75; }
+.actions { margin-top: 24px; justify-content: space-between; } .actions .danger { margin-top: 0; }
+.list li button.ghost { white-space: nowrap; }

@@ -1,4 +1,4 @@
-const CACHE = 'fiszki-v3';
+const CACHE = 'fiszki-v4';
 self.addEventListener('install', e => { self.skipWaiting(); });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
@@ -16,9 +16,12 @@ self.addEventListener('fetch', e => {
     }))));
     return;
   }
-  // Najpierw sieć (świeża wersja), a bez internetu wersja z cache
+  // Najpierw sieć (świeża wersja), a bez internetu wersja z cache.
+  // Pliki bez hasha w nazwie (index.html, talie, manifest) zawsze sprawdzamy na serwerze (no-cache),
+  // bo GitHub Pages pozwala przeglądarce trzymać je do 10 minut i wtedy nowa wersja nie dochodzi.
+  const hashed = url.pathname.includes('/assets/');
   e.respondWith(
-    fetch(e.request).then(res => {
+    fetch(e.request, hashed ? {} : { cache: 'no-cache' }).then(res => {
       const copy = res.clone();
       caches.open(CACHE).then(c => c.put(e.request, copy));
       return res;

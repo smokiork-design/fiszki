@@ -422,7 +422,23 @@ setOnChange(() => { clearTimeout(timer); timer = setTimeout(() => runSync(), 200
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') runSync(); });
 addEventListener('online', () => runSync());
 
-if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register('./sw.js');
+if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  // updateViaCache: 'none' sprawdza nowy sw.js z pominięciem cache przeglądarki
+  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(reg => {
+    // przy powrocie do aplikacji (ważne na iPhonie, gdzie PWA rzadko się zamyka) szukamy nowej wersji
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void reg.update(); });
+  });
+  // Nowa wersja przejęła stronę: przeładowujemy, ale nie w trakcie powtórki ani pisania karty
+  let reloading = false;
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;
+    const busy = () => location.hash.startsWith('#/review') || [...document.querySelectorAll<HTMLInputElement>('textarea, input:not([type])')].some(el => el.value.trim());
+    const go = () => { if (!busy()) { reloading = true; location.reload(); } };
+    go();
+    if (!reloading) addEventListener('hashchange', go);
+  });
+}
 navigator.storage?.persist?.(); // prośba, by przeglądarka nie czyściła danych
 initTheme();
 route();

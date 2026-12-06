@@ -1,0 +1,4 @@
+[
+  { "id": "czujniki-fotoelektryczne", "name": "Czujniki fotoelektryczne", "file": "czujniki-fotoelektryczne.csv" },
+  { "id": "skip-kolokwium-1", "name": "SKiP – kolokwium 1 (obwody, prawo Ohma, Kirchhoff)", "file": "skip-kolokwium-1.csv" }
+]

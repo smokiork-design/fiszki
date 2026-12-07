@@ -1,6 +1,4 @@
 [
   {"id": "czujniki-fotoelektryczne", "name": "Czujniki fotoelektryczne", "file": "czujniki-fotoelektryczne.csv"},
-  {"id": "skip-kolokwium-1", "name": "SKiP – kolokwium 1 (obwody, prawo Ohma, Kirchhoff)", "file": "skip-kolokwium-1.csv"},
-  {"id": "skip-kolokwium-1-zadania", "name": "SKiP – kolokwium 1: zadania i pułapki", "file": "skip-kolokwium-1-zadania.csv"},
   {"id": "skip-kolokwium-1-teoria", "name": "SKiP – kolokwium 1: teoria (bez obliczeń)", "file": "skip-kolokwium-1-teoria.csv"}
 ]

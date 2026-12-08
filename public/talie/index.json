@@ -1,3 +1,4 @@
 [
-  { "id": "czujniki-fotoelektryczne", "name": "Czujniki fotoelektryczne", "file": "czujniki-fotoelektryczne.csv" }
+  { "id": "czujniki-fotoelektryczne", "name": "Czujniki fotoelektryczne", "file": "czujniki-fotoelektryczne.csv" },
+  { "id": "e5-pomiary-wielkosci-elektrycznych", "name": "E5 – Pomiary wielkości elektrycznych (wejściówka)", "file": "e5-pomiary-wielkosci-elektrycznych.csv" }
 ]

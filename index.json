@@ -1,4 +1,5 @@
 [
   {"id": "czujniki-fotoelektryczne", "name": "Czujniki fotoelektryczne", "file": "czujniki-fotoelektryczne.csv"},
-  {"id": "skip-kolokwium-1-teoria", "name": "SKiP – kolokwium 1: teoria (bez obliczeń)", "file": "skip-kolokwium-1-teoria.csv"}
+  {"id": "skip-kolokwium-1-teoria", "name": "SKiP – kolokwium 1: teoria (bez obliczeń)", "file": "skip-kolokwium-1-teoria.csv"},
+  {"id": "e5-pomiary-wielkosci-elektrycznych", "name": "E5 – Pomiary wielkości elektrycznych (wejściówka)", "file": "e5-pomiary-wielkosci-elektrycznych.csv"}
 ]
